@@ -205,14 +205,69 @@ fn dev_mail_dir() -> Option<std::path::PathBuf> {
 /// Signup checks this before inserting anything so a missing mail transport
 /// cannot leave a half-created user behind.
 fn ensure_mail_configured() -> Result<(), AuthApiError> {
-    if std::env::var("SMTP_HOST").is_ok() || dev_mail_dir().is_some() {
+    if std::env::var("BREVO_API_KEY").is_ok()
+        || std::env::var("SMTP_HOST").is_ok()
+        || dev_mail_dir().is_some()
+    {
         Ok(())
     } else {
         Err(AuthApiError::NotConfigured)
     }
 }
 
+/// Sends through Brevo's HTTPS API. Used when BREVO_API_KEY is set, for hosts
+/// that block outbound SMTP ports.
+async fn send_code_email_brevo(
+    api_key: &str,
+    to: &str,
+    code: &str,
+    purpose: &str,
+) -> Result<(), AuthApiError> {
+    let from: Mailbox = std::env::var("SMTP_FROM")
+        .map_err(|_| AuthApiError::NotConfigured)?
+        .parse()
+        .map_err(|_| AuthApiError::NotConfigured)?;
+    let subject = if purpose == "verify_email" {
+        "Your BrandBuild verification code"
+    } else {
+        "Your BrandBuild password reset code"
+    };
+    let mut sender = json!({ "email": from.email.to_string() });
+    if let Some(name) = &from.name {
+        sender["name"] = json!(name);
+    }
+    let body = json!({
+        "sender": sender,
+        "to": [{ "email": to }],
+        "subject": subject,
+        "textContent": format!(
+            "Your BrandBuild code is {code}. It expires in {CODE_TTL_MINUTES} minutes. If you did not request this, you can ignore this email."
+        ),
+    });
+    let response = reqwest::Client::new()
+        .post("https://api.brevo.com/v3/smtp/email")
+        .header("api-key", api_key)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::error!(error=?error, "brevo api request failed");
+            AuthApiError::Internal
+        })?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let detail = response.text().await.unwrap_or_default();
+        tracing::error!(%status, %detail, "brevo api rejected auth email");
+        return Err(AuthApiError::Internal);
+    }
+    Ok(())
+}
+
 async fn send_code_email(to: &str, code: &str, purpose: &str) -> Result<(), AuthApiError> {
+    if let Ok(api_key) = std::env::var("BREVO_API_KEY") {
+        return send_code_email_brevo(&api_key, to, code, purpose).await;
+    }
     if std::env::var("SMTP_HOST").is_err() {
         let dir = dev_mail_dir().ok_or(AuthApiError::NotConfigured)?;
         std::fs::create_dir_all(&dir).map_err(|_| AuthApiError::Internal)?;
