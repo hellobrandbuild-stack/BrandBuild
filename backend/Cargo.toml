@@ -12,6 +12,7 @@ name = "brandbuild_backend"
 path = "src/lib.rs"
 
 [dependencies]
+aes-gcm = "0.10"
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.7", features = ["macros"] }
