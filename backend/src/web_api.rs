@@ -427,8 +427,9 @@ fn platform_list_empty(content: &Value) -> bool {
 
 async fn accounts(State(s): State<AppState>, ctx: TenantContext) -> WebResult<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT id, provider, display_name, external_account_id, is_active, metadata FROM channels \
-         WHERE tenant_id=$1 ORDER BY created_at ASC",
+        "SELECT * FROM (SELECT DISTINCT ON (provider) id, provider, display_name, external_account_id, is_active, metadata, \
+                (credentials_ciphertext IS NOT NULL) AS has_credentials, created_at FROM channels \
+         WHERE tenant_id=$1 ORDER BY provider, (credentials_ciphertext IS NOT NULL) DESC, created_at DESC) c ORDER BY created_at ASC",
     )
     .bind(ctx.tenant_id)
     .fetch_all(&s.pool)
@@ -443,6 +444,7 @@ async fn accounts(State(s): State<AppState>, ctx: TenantContext) -> WebResult<Ve
             let handle: Option<String> = r.try_get("display_name").ok().flatten();
             let external: Option<String> = r.try_get("external_account_id").ok().flatten();
             let active: bool = r.try_get("is_active").unwrap_or(true);
+            let has_credentials: bool = r.try_get("has_credentials").unwrap_or(false);
             let metadata: Value = r.try_get("metadata").unwrap_or_else(|_| json!({}));
             Ok(json!({
                 "id": r.try_get::<Uuid,_>("id").map_err(|_| internal())?.to_string(),
@@ -451,7 +453,7 @@ async fn accounts(State(s): State<AppState>, ctx: TenantContext) -> WebResult<Ve
                 "badgeBg": badge_bg,
                 "handle": handle.or(external).unwrap_or_default(),
                 // A channel row with no stored credentials cannot publish yet.
-                "status": if active { "connected" } else { "needs_attention" },
+                "status": if active && has_credentials { "connected" } else if has_credentials { "needs_attention" } else { "disconnected" },
                 "note": metadata.get("note").and_then(|n| n.as_str()).unwrap_or(""),
             }))
         })

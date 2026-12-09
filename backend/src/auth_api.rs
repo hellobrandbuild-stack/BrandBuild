@@ -682,6 +682,7 @@ pub fn router() -> Router<AppState> {
         .route("/code/request", post(request_code))
         .route("/code/verify", post(verify_code))
         .route("/password/reset", post(reset_password))
+        .route("/oauth/linkedin/callback", axum::routing::get(crate::oauth::linkedin_callback))
 }
 
 #[cfg(test)]
