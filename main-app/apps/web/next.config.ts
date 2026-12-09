@@ -25,6 +25,7 @@ const nextConfig: NextConfig = {
       { source: "/v1/posts", destination: `${API_ORIGIN}/v1/web/posts` },
       { source: "/v1/accounts", destination: `${API_ORIGIN}/v1/web/accounts` },
       { source: "/v1/platforms", destination: `${API_ORIGIN}/v1/web/platforms` },
+      { source: "/v1/onboarding/:step", destination: `${API_ORIGIN}/v1/web/onboarding/:step` },
       { source: "/v1/onboarding", destination: `${API_ORIGIN}/v1/web/onboarding` },
       { source: "/v1/drafts", destination: `${API_ORIGIN}/v1/web/drafts` },
       { source: "/v1/approvals", destination: `${API_ORIGIN}/v1/web/approvals` },

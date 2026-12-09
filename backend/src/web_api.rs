@@ -515,12 +515,61 @@ async fn onboarding(State(s): State<AppState>, ctx: TenantContext) -> WebResult<
         .fetch_one(&s.pool)
         .await
         .map_err(|_| internal())?;
-    let step = |done: bool| if done { "done" } else { "todo" };
-    Ok(Json(json!({
-        "verify": step(verified.is_some()),
-        "connect": step(channels > 0),
-        "brand": step(brands > 0),
-    })))
+    let derived = |done: bool| if done { "done" } else { "todo" };
+    let mut state = json!({
+        "verify": derived(verified.is_some()),
+        "connect": derived(channels > 0),
+        "brand": derived(brands > 0),
+    });
+    // Explicit choices (e.g. "skipped") only fill steps the data has not completed.
+    let rows = sqlx::query("SELECT step, status FROM onboarding_steps WHERE tenant_id=$1 AND user_id=$2")
+        .bind(ctx.tenant_id)
+        .bind(ctx.actor_id)
+        .fetch_all(&s.pool)
+        .await
+        .map_err(|_| internal())?;
+    for r in rows {
+        let step: String = r.try_get("step").map_err(|_| internal())?;
+        let status: String = r.try_get("status").map_err(|_| internal())?;
+        if state.get(&step).and_then(|v| v.as_str()) == Some("todo") {
+            state[step] = json!(status);
+        }
+    }
+    Ok(Json(state))
+}
+
+#[derive(serde::Deserialize)]
+struct StepBody {
+    status: String,
+}
+
+async fn set_onboarding_step(
+    State(s): State<AppState>,
+    ctx: TenantContext,
+    axum::extract::Path(step): axum::extract::Path<String>,
+    Json(body): Json<StepBody>,
+) -> WebResult<Value> {
+    let bad = |m: &str| {
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": "invalid", "message": m}))).into_response()
+    };
+    if !["verify", "connect", "brand"].contains(&step.as_str()) {
+        return Err(bad("unknown step"));
+    }
+    if !["done", "skipped"].contains(&body.status.as_str()) {
+        return Err(bad("status must be done or skipped"));
+    }
+    sqlx::query(
+        "INSERT INTO onboarding_steps(tenant_id,user_id,step,status) VALUES($1,$2,$3,$4) \
+         ON CONFLICT (tenant_id,user_id,step) DO UPDATE SET status=EXCLUDED.status, updated_at=now()",
+    )
+    .bind(ctx.tenant_id)
+    .bind(ctx.actor_id)
+    .bind(&step)
+    .bind(&body.status)
+    .execute(&s.pool)
+    .await
+    .map_err(|_| internal())?;
+    onboarding(State(s), ctx).await
 }
 
 // ---------- home stats ----------
@@ -598,5 +647,6 @@ pub fn router() -> Router<AppState> {
         .route("/accounts", get(accounts))
         .route("/platforms", get(platforms))
         .route("/onboarding", get(onboarding))
+        .route("/onboarding/:step", post(set_onboarding_step))
         .route("/analytics/home", get(home_stats))
 }
